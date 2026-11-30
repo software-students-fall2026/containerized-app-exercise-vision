@@ -13,7 +13,7 @@ COPY Pipfile Pipfile.lock ./
 
 RUN pipenv install --system --deploy
 
-COPY client.py gesture_detector.py ./
+COPY client.py gesture_detector.py database.py ./
 
 EXPOSE 5001
 
