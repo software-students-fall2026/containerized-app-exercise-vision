@@ -359,6 +359,55 @@ def test_game_completion(mock_post, client, game_id):
     assert response.get_json()["game_over"] is True
 
 
+@patch("app.requests.post")
+def test_reset(mock_post, client, mongo):
+    """Restart a game from the first round under a new game id."""
+    old_game_id = client.post("/api/game/start", json={"player": "Sam"}).get_json()[
+        "game_id"
+    ]
+
+    client.post("/api/round/start", json={"game_id": old_game_id})
+    set_instruction(old_game_id, "fist")
+    mock_prediction(mock_post, "fist")
+    submit_image(client, old_game_id)
+
+    set_instruction(old_game_id, "fist")
+    mock_prediction(mock_post, "peace_sign")
+    submit_image(client, old_game_id)
+
+    client.post("/api/round/start", json={"game_id": old_game_id})
+
+    response = client.post("/api/game/reset", json={"game_id": old_game_id})
+    data = response.get_json()
+    new_game_id = data["game_id"]
+
+    assert response.status_code == 200
+    assert data["reset"] is True
+    assert data["previous_game_id"] == old_game_id
+    assert new_game_id != old_game_id
+    assert old_game_id not in games
+    assert new_game_id in games
+    assert data["player"] == "Sam"
+    assert data["best_score"] == 0
+    assert data["max_rounds"] == 5
+
+    state = client.get(f"/api/game/state?game_id={new_game_id}").get_json()
+
+    assert state["rounds_left"] == 5
+    assert state["round_active"] is False
+
+    response = client.post("/api/round/start", json={"game_id": new_game_id})
+
+    assert response.get_json()["round"] == 1
+
+    assert mongo.games.find_one({"game_id": new_game_id})["player"] == "Sam"
+    assert mongo.games.find_one({"game_id": old_game_id})["best_score"] == 1
+
+    response = client.post("/api/game/reset", json={"game_id": old_game_id})
+
+    assert response.status_code == 404
+
+
 def test_start_game_is_stored(client, mongo):
     """Store a new game with its player name."""
     data = client.post("/api/game/start", json={"player": "Sam"}).get_json()
