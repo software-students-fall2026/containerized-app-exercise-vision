@@ -6,6 +6,7 @@ import uuid
 import requests
 from flask import Flask, render_template, request, jsonify
 
+import database
 from game_logic import Game
 
 app = Flask(__name__)
@@ -17,6 +18,20 @@ ML_CLIENT_URL = os.getenv("ML_CLIENT_URL", "http://localhost:5001")
 games = {}
 
 MAX_RETRIES = 2
+MAX_ROUNDS = 5
+
+
+def store_attempt(game_id, round_number, attempt, round_over, game):
+    """Save an instruction result and any round or game it finished."""
+    database.record_attempt(game_id, round_number, attempt)
+
+    if not round_over:
+        return
+
+    database.record_round(game_id, round_number, attempt["score"])
+
+    if game.rounds_left == 0:
+        database.finish_game(game_id, game.best_score)
 
 
 @app.route("/")
@@ -28,18 +43,24 @@ def home():
 @app.route("/api/game/start", methods=["POST"])
 def start_game():
     """Create a new game session."""
+    data = request.get_json(silent=True) or {}
     game_id = str(uuid.uuid4())
+    player = database.clean_player(data.get("player"))
 
     games[game_id] = {
-        "game": Game(max_rounds=5),
+        "game": Game(max_rounds=MAX_ROUNDS),
         "retries": 0,
     }
+
+    database.create_game(game_id, MAX_ROUNDS, player)
 
     return jsonify(
         {
             "game_id": game_id,
-            "max_rounds": 5,
+            "max_rounds": MAX_ROUNDS,
             "best_score": 0,
+            "high_score": database.get_high_score(),
+            "player": player,
         }
     )
 
@@ -127,6 +148,14 @@ def recognize():  # pylint: disable=too-many-return-statements
         return jsonify({"error": "No image provided"}), 400
 
     image = request.files["image"]
+    round_number = game.max_rounds - game.rounds_left
+    attempt = {
+        "gesture": game.cr.gesture,
+        "simon_says": game.cr.simon_says,
+        "detected_gesture": None,
+        "correct": None,
+        "score": game.cr.score,
+    }
 
     try:
         response = requests.post(
@@ -168,6 +197,9 @@ def recognize():  # pylint: disable=too-many-return-statements
         game.cr.gesture = None
         entry["retries"] = 0
 
+        attempt["detected_gesture"] = detected_gesture
+        store_attempt(game_id, round_number, attempt, False, game)
+
         return jsonify(
             {
                 "retry": False,
@@ -190,6 +222,11 @@ def recognize():  # pylint: disable=too-many-return-statements
     score = game.cr.score if correct else previous_score
 
     entry["retries"] = 0
+
+    attempt["detected_gesture"] = detected_gesture
+    attempt["correct"] = correct
+    attempt["score"] = score
+    store_attempt(game_id, round_number, attempt, round_over, game)
 
     return jsonify(
         {
