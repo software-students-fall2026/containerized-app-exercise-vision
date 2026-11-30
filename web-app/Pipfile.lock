@@ -1,7 +1,7 @@
 {
     "_meta": {
         "hash": {
-            "sha256": "5abab79ad20547cc484e664182e106c0f1d22634aa259d0b439bdc296b1ef800"
+            "sha256": "6f608f75981f97bc53a61f274bc1102ddc824e3be1bef55faf937e144a76d2f4"
         },
         "pipfile-spec": 6,
         "requires": {
@@ -1176,6 +1176,14 @@
             "markers": "python_version >= '3.9'",
             "version": "==3.0.4"
         },
+        "mongomock": {
+            "hashes": [
+                "sha256:32667b79066fabc12d4f17f16a8fd7361b5f4435208b3ba32c226e52212a8c30",
+                "sha256:5ef86bd12fc8806c6e7af32f21266c61b6c4ba96096f85129852d1c4fec1327e"
+            ],
+            "index": "pypi",
+            "version": "==4.3.0"
+        },
         "mypy-extensions": {
             "hashes": [
                 "sha256:993e7a20aa5671eb41a7132cf555af30062da99729601601b9a8382b11cae768",
@@ -1298,6 +1306,21 @@
             ],
             "markers": "python_version >= '3.8'",
             "version": "==0.4.1"
+        },
+        "pytz": {
+            "hashes": [
+                "sha256:3b0fc2727707663d6e517936f444fd8a8b240f1fc32f4bf7ee03274245945284",
+                "sha256:7fed3fee8fd6bd4a2b7b75a8d56021d0624127bf69bd5691f115db929ac570b3"
+            ],
+            "version": "==2026.6"
+        },
+        "sentinels": {
+            "hashes": [
+                "sha256:3c2f64f754187c19e0a1a029b148b74cf58dd12ec27b4e19c0e5d6e22b5a9a86",
+                "sha256:835d3b28f3b47f5284afa4bf2db6e00f2dc5f80f9923d4b7e7aeeeccf6146a11"
+            ],
+            "markers": "python_version >= '3.9'",
+            "version": "==1.1.1"
         },
         "tomli": {
             "hashes": [
