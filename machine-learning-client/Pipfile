@@ -9,10 +9,12 @@ black = "*"
 mediapipe = "==0.10.21"
 opencv-python = "*"
 flask = "*"
+pymongo = "*"
 
 [dev-packages]
 pytest = "*"
 pytest-cov = "*"
+mongomock = "*"
 
 [requires]
 python_version = "3.10"
