@@ -7,9 +7,11 @@ import requests
 from flask import Flask, render_template, request, jsonify
 
 import database
+from dashboard import dashboard
 from game_logic import Game
 
 app = Flask(__name__)
+app.register_blueprint(dashboard)
 
 # Machine learning client URL
 ML_CLIENT_URL = os.getenv("ML_CLIENT_URL", "http://localhost:5001")
