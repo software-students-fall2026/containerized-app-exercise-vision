@@ -1,321 +1,168 @@
-"""Flask web application for the Simon Says game."""
+"""MongoDB storage for the Simon Says web application."""
 
+import logging
 import os
-import uuid
+from datetime import datetime, timezone
 
-import requests
-from flask import Flask, render_template, request, jsonify
+from pymongo import DESCENDING, MongoClient
+from pymongo.errors import PyMongoError
 
-import database
-from game_logic import Game
+logger = logging.getLogger(__name__)
 
-app = Flask(__name__)
+MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
+MONGO_DBNAME = os.getenv("MONGO_DBNAME", "simon_says")
 
-# machine learning client URL
-ML_CLIENT_URL = os.getenv("ML_CLIENT_URL", "http://localhost:5001")
+DEFAULT_PLAYER = "Anonymous"
 
-# temporary game storage
-games = {}
-
-MAX_RETRIES = 2
-MAX_ROUNDS = 5
+_state = {"client": None}
 
 
-def store_attempt(game_id, round_number, attempt, round_over, game):
-    """Save an instruction result and any round or game it finished."""
-    database.record_attempt(game_id, round_number, attempt)
-
-    if round_over:
-        database.record_round(game_id, attempt["score"], game.rounds_left == 0)
-
-
-@app.route("/")
-def home():
-    """Display the Simon Says homepage."""
-    return render_template("index.html")
+def get_db():
+    """Return the application database, connecting on first use."""
+    if _state["client"] is None:
+        _state["client"] = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2000)
+    return _state["client"].get_database(MONGO_DBNAME)
 
 
-@app.route("/api/game/start", methods=["POST"])
-def start_game():
-    """Create a new game session."""
-    data = request.get_json(silent=True) or {}
-    game_id = str(uuid.uuid4())
-    player = database.clean_player(data.get("player"))
+def set_client(client):
+    """Replace the shared MongoDB client, mainly for tests."""
+    _state["client"] = client
 
-    games[game_id] = {
-        "game": Game(max_rounds=MAX_ROUNDS),
-        "retries": 0,
-        "player": player,
+
+def now():
+    """Return the current UTC time."""
+    return datetime.now(timezone.utc)
+
+
+def clean_player(player):
+    """Return a safe display name for a player."""
+    if not isinstance(player, str) or not player.strip():
+        return DEFAULT_PLAYER
+    return player.strip()[:30]
+
+
+def create_game(game_id, max_rounds, player=None):
+    """Store a newly started game."""
+    document = {
+        "game_id": game_id,
+        "player": clean_player(player),
+        "max_rounds": max_rounds,
+        "rounds_played": 0,
+        "best_score": 0,
+        "finished": False,
+        "started_at": now(),
     }
-
-    database.create_game(game_id, MAX_ROUNDS, player)
-
-    return jsonify(
-        {
-            "game_id": game_id,
-            "max_rounds": MAX_ROUNDS,
-            "best_score": 0,
-            "high_score": database.get_high_score(),
-            "player": player,
-        }
-    )
+    try:
+        get_db().games.insert_one(document)
+    except PyMongoError as error:
+        logger.warning("Could not store game %s: %s", game_id, error)
+        return False
+    return True
 
 
-@app.route("/api/game/reset", methods=["POST"])
-def reset_game():
-    """Reset the current game and continue it under a new game id."""
-    data = request.get_json(silent=True) or {}
-    old_game_id = data.get("game_id")
-
-    entry = games.pop(old_game_id, None)
-
-    if entry is None:
-        return jsonify({"error": "Game not found"}), 404
-
-    game = entry["game"]
-
-    message = game.reset()
-    entry["retries"] = 0
-
-    player = entry.get("player")
-
-    new_game_id = str(uuid.uuid4())
-    games[new_game_id] = entry
-    database.create_game(new_game_id, game.max_rounds, player)
-
-    return jsonify(
-        {
-            "reset": True,
-            "previous_game_id": old_game_id,
-            "game_id": new_game_id,
-            "max_rounds": game.max_rounds,
-            "best_score": game.best_score,
-            "high_score": database.get_high_score(),
-            "player": player,
-            "message": message,
-        }
-    )
+def record_attempt(game_id, round_number, attempt):
+    """Store the gesture asked for, the gesture detected, and the result."""
+    document = {
+        "game_id": game_id,
+        "round": round_number,
+        "gesture": attempt.get("gesture"),
+        "simon_says": bool(attempt.get("simon_says")),
+        "detected_gesture": attempt.get("detected_gesture"),
+        "correct": attempt.get("correct"),
+        "score": attempt.get("score", 0),
+        "created_at": now(),
+    }
+    try:
+        get_db().attempts.insert_one(document)
+    except PyMongoError as error:
+        logger.warning("Could not store attempt for %s: %s", game_id, error)
+        return False
+    return True
 
 
-@app.route("/api/round/start", methods=["POST"])
-def start_round():
-    """Start the next round."""
-    data = request.get_json(silent=True) or {}
-    entry = games.get(data.get("game_id"))
-
-    if entry is None:
-        return jsonify({"error": "Game not found"}), 404
-
-    game = entry["game"]
-
-    if game.cr is not None:
-        return jsonify({"error": "Round already active"}), 409
-
-    if game.rounds_left <= 0:
-        return jsonify(
-            {
-                "game_over": True,
-                "best_score": game.best_score,
-            }
-        )
-
-    game.start_round()
-    entry["retries"] = 0
-
-    return jsonify(
-        {
-            "round": game.max_rounds - game.rounds_left,
-            "max_rounds": game.max_rounds,
-            "score": 0,
-            "best_score": game.best_score,
-            "game_over": False,
-        }
-    )
+def record_round(game_id, score, finished=False):
+    """Add a finished round's score to its game."""
+    update = {"$inc": {"rounds_played": 1}, "$max": {"best_score": score}}
+    if finished:
+        update["$set"] = {"finished": True, "finished_at": now()}
+    try:
+        get_db().games.update_one({"game_id": game_id}, update)
+    except PyMongoError as error:
+        logger.warning("Could not store round for %s: %s", game_id, error)
+        return False
+    return True
 
 
-@app.route("/api/instruction", methods=["GET"])
-def get_instruction():
-    """Generate the next Simon Says command."""
-    game_id = request.args.get("game_id")
-    entry = games.get(game_id)
-
-    if entry is None:
-        return jsonify({"error": "Game not found"}), 404
-
-    game = entry["game"]
-
-    if game.cr is None:
-        return jsonify({"error": "No active round"}), 400
-
-    if game.cr.gesture is not None:
-        return jsonify({"error": "Instruction already active"}), 409
-
-    game.take_instruction()
-    entry["retries"] = 0
-
-    return jsonify(
-        {
-            "gesture": game.cr.gesture,
-            "simon_says": game.cr.simon_says,
-            "score": game.cr.score,
-        }
-    )
+def get_high_score():
+    """Return the best round score across every stored game."""
+    try:
+        game = get_db().games.find_one(sort=[("best_score", DESCENDING)])
+    except PyMongoError as error:
+        logger.warning("Could not load high score: %s", error)
+        return 0
+    return game["best_score"] if game else 0
 
 
-@app.route("/api/recognize", methods=["POST"])
-def recognize():  # pylint: disable=too-many-return-statements
-    """Send a webcam image to the ML client and evaluate the result."""
-    game_id = request.form.get("game_id")
-    entry = games.get(game_id)
+def get_game_history(limit=10):
+    """Return the most recent games, newest first."""
+    try:
+        cursor = get_db().games.find().sort("started_at", DESCENDING).limit(limit)
+        games = list(cursor)
+    except PyMongoError as error:
+        logger.warning("Could not load game history: %s", error)
+        return []
+    for game in games:
+        game.pop("_id", None)
+    return games
 
-    if entry is None:
-        return jsonify({"error": "Game not found"}), 404
 
-    game = entry["game"]
-
-    if game.cr is None or game.cr.gesture is None:
-        return jsonify({"error": "No active instruction"}), 400
-
-    if "image" not in request.files:
-        return jsonify({"error": "No image provided"}), 400
-
-    image = request.files["image"]
-    round_number = game.max_rounds - game.rounds_left
-    attempt = {
-        "gesture": game.cr.gesture,
-        "simon_says": game.cr.simon_says,
-        "detected_gesture": None,
-        "correct": None,
-        "score": game.cr.score,
+def get_statistics():
+    """Return overall game and gesture recognition statistics."""
+    statistics = {
+        "games_played": 0,
+        "games_completed": 0,
+        "high_score": 0,
+        "total_attempts": 0,
+        "correct_attempts": 0,
+        "incorrect_attempts": 0,
+        "inconclusive_attempts": 0,
+        "accuracy": 0,
+        "gestures_analyzed": 0,
     }
 
     try:
-        response = requests.post(
-            f"{ML_CLIENT_URL}/recognize",
-            files={
-                "image": (
-                    "capture.jpg",
-                    image.read(),
-                    "image/jpeg",
-                )
-            },
-            timeout=10,
+        db = get_db()
+
+        statistics["games_played"] = db.games.count_documents({})
+        statistics["games_completed"] = db.games.count_documents({"finished": True})
+
+        statistics["high_score"] = get_high_score()
+
+        statistics["total_attempts"] = db.attempts.count_documents({})
+
+        statistics["correct_attempts"] = db.attempts.count_documents({"correct": True})
+
+        statistics["incorrect_attempts"] = db.attempts.count_documents(
+            {"correct": False}
         )
 
-        response.raise_for_status()
-        detected_gesture = response.json()["gesture"]
+        statistics["inconclusive_attempts"] = db.attempts.count_documents(
+            {"correct": None}
+        )
 
-        if not isinstance(detected_gesture, str):
-            raise ValueError("Invalid gesture response")
+        statistics["gestures_analyzed"] = db.recognitions.count_documents({})
 
-    except (requests.RequestException, ValueError, KeyError, TypeError):
-        return jsonify({"error": "Machine learning client unavailable"}), 502
+        evaluated_attempts = (
+            statistics["correct_attempts"] + statistics["incorrect_attempts"]
+        )
 
-    # retry if the gesture could not be recognized
-    if detected_gesture == "unknown":
-        if entry["retries"] < MAX_RETRIES:
-            entry["retries"] += 1
-
-            return jsonify(
-                {
-                    "retry": True,
-                    "gesture": "unknown",
-                    "attempt": entry["retries"],
-                    "message": "Gesture unclear. Please try again.",
-                }
+        if evaluated_attempts > 0:
+            statistics["accuracy"] = round(
+                statistics["correct_attempts"] / evaluated_attempts * 100,
+                1,
             )
 
-        # skip an inconclusive instruction without awarding points
-        game.cr.gesture = None
-        entry["retries"] = 0
+    except PyMongoError as error:
+        logger.warning("Could not load statistics: %s", error)
 
-        attempt["detected_gesture"] = detected_gesture
-        store_attempt(game_id, round_number, attempt, False, game)
-
-        return jsonify(
-            {
-                "retry": False,
-                "inconclusive": True,
-                "round_over": False,
-                "game_over": False,
-                "score": game.cr.score,
-                "message": "Gesture could not be recognized. Instruction skipped.",
-            }
-        )
-
-    # evaluate the recognized gesture using game logic
-    previous_score = game.cr.score
-
-    message = game.score_gesture(detected_gesture)
-
-    correct = game.cr is not None
-    round_over = not correct
-
-    score = game.cr.score if correct else previous_score
-
-    entry["retries"] = 0
-
-    attempt["detected_gesture"] = detected_gesture
-    attempt["correct"] = correct
-    attempt["score"] = score
-    store_attempt(game_id, round_number, attempt, round_over, game)
-
-    return jsonify(
-        {
-            "retry": False,
-            "inconclusive": False,
-            "detected_gesture": detected_gesture,
-            "correct": correct,
-            "score": score,
-            "best_score": game.best_score,
-            "round_over": round_over,
-            "game_over": round_over and game.rounds_left == 0,
-            "message": message,
-        }
-    )
-
-
-@app.route("/api/game/state", methods=["GET"])
-def game_state():
-    """Return the current game state."""
-    game_id = request.args.get("game_id")
-    entry = games.get(game_id)
-
-    if entry is None:
-        return jsonify({"error": "Game not found"}), 404
-
-    game = entry["game"]
-
-    return jsonify(
-        {
-            "round": game.max_rounds - game.rounds_left,
-            "max_rounds": game.max_rounds,
-            "rounds_left": game.rounds_left,
-            "score": game.cr.score if game.cr else 0,
-            "best_score": game.best_score,
-            "round_active": game.cr is not None,
-            "game_over": game.rounds_left == 0 and game.cr is None,
-        }
-    )
-
-
-@app.route("/dashboard")
-def dashboard():
-    """Display the game history and analytics dashboard."""
-    return render_template("dashboard.html")
-
-
-@app.route("/api/history", methods=["GET"])
-def game_history():
-    """Return recent games stored in MongoDB."""
-    return jsonify({"games": database.get_game_history(limit=20)})
-
-
-@app.route("/api/statistics", methods=["GET"])
-def statistics():
-    """Return overall game and recognition statistics."""
-    return jsonify(database.get_statistics())
-
-
-if __name__ == "__main__":
-    app.run(debug=True)
+    return statistics
