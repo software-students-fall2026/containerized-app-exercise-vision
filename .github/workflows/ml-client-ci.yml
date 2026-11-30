@@ -36,13 +36,14 @@ jobs:
         run: pipenv run black --check .
 
       - name: Run Pylint
-        run: pipenv run pylint client.py gesture_detector.py tests/
+        run: pipenv run pylint client.py gesture_detector.py database.py tests/
 
       - name: Run tests with coverage
         run: |
           pipenv run python -m pytest tests/ -v \
             --cov=client \
             --cov=gesture_detector \
+            --cov=database \
             --cov-report=term-missing \
             --cov-fail-under=80
 
